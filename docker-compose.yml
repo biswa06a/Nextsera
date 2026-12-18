@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nextera}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nextera}
+      POSTGRES_DB: ${POSTGRES_DB:-nextera}
+    volumes:
+      - nextera_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nextera} -d ${POSTGRES_DB:-nextera}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # Postgres is only reachable on the internal network; uncomment to inspect
+    # the database from the host.
+    # ports:
+    #   - "5432:5432"
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Inside compose the database host is the `postgres` service.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-nextera}:${POSTGRES_PASSWORD:-nextera}@postgres:5432/${POSTGRES_DB:-nextera}
+      NODE_ENV: production
+      API_PORT: 3000
+      # Set to "true" to push slash commands on every boot (idempotent).
+      AUTO_REGISTER_COMMANDS: ${AUTO_REGISTER_COMMANDS:-false}
+    ports:
+      - "${API_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  nextera_pgdata:

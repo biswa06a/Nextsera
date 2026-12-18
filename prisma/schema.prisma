@@ -1,0 +1,404 @@
+// NEXT'S ERA — Prisma schema
+// PostgreSQL, Prisma 5.x
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Guild & configuration
+// ─────────────────────────────────────────────────────────────────────
+
+model Guild {
+  id            String   @id
+  name          String?
+  icon          String?
+  ownerId       String?
+  memberCount   Int      @default(0)
+  botJoinedAt   DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  settings      GuildSettings?
+  welcome       WelcomeConfiguration?
+  roleConfigs   RoleConfiguration[]
+  giveaways     Giveaway[]
+  tickets       Ticket[]
+  verifications Verification[]
+  cases         ModerationCase[]
+  warnings      Warning[]
+  logEvents     LogEvent[]
+  punishments   TemporaryPunishment[]
+  ticketConfig  TicketConfiguration?
+
+  @@index([botJoinedAt])
+}
+
+/// One row per guild. All scalar/JSON configuration that is not large enough
+/// to deserve its own table lives here.
+model GuildSettings {
+  id        String   @id @default(cuid())
+  guildId   String   @unique
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  /// Module switches: { moderation, automod, welcome, verification, roles, channels, giveaways, tickets, logging, utility }
+  modules   Json     @default("{\"moderation\":true,\"automod\":true,\"welcome\":true,\"verification\":true,\"roles\":true,\"channels\":true,\"giveaways\":true,\"tickets\":true,\"logging\":true,\"utility\":true}")
+
+  /// Log channel routing: { member, message, moderation, role, channel, giveaway, ticket, verification, automod, default }
+  logChannels Json   @default("{}")
+
+  /// AutoMod configuration (see src/modules/automod/config.js for shape)
+  automod   Json     @default("{}")
+
+  /// Warning escalation thresholds: [{ count: 3, action: "timeout", durationSeconds: 600 }]
+  warningThresholds Json @default("[]")
+
+  /// Roles that can never be targeted by moderation/role commands
+  protectedRoleIds String[] @default([])
+
+  /// Roles allowed to use moderation commands in addition to Discord permissions
+  moderatorRoleIds String[] @default([])
+
+  /// Emergency lockdown state
+  lockdown          Boolean   @default(false)
+  lockdownStartedAt DateTime?
+  /// Channel IDs whose @everyone overwrite was changed by lockdown, so it can be restored
+  lockdownChannels  Json      @default("[]")
+
+  /// Verification settings (per-user state lives in Verification)
+  verifyEnabled      Boolean  @default(false)
+  verifyChannelId    String?
+  verifyMessageId    String?
+  verifyRoleId       String?
+  unverifiedRoleId   String?
+  verifyTitle        String   @default("Verification")
+  verifyDescription  String   @default("Click the button below to verify and gain access to the server.")
+  verifyButtonLabel  String   @default("Verify")
+  verifyRulesText    String?
+
+  /// Ticket panel settings (ticket categories live in TicketConfiguration)
+  ticketPanelChannelId String?
+  ticketPanelMessageId String?
+
+  /// Misc
+  timezone  String   @default("UTC")
+  locale    String   @default("en")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model WelcomeConfiguration {
+  id        String   @id @default(cuid())
+  guildId   String   @unique
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  welcomeEnabled     Boolean @default(false)
+  welcomeChannelId   String?
+  /// Plain text message. Placeholders: {user} {username} {tag} {server} {memberCount}
+  welcomeMessage     String  @default("Welcome {user} to **{server}**! You are member #{memberCount}.")
+  /// Optional embed: { title, description, color, image, thumbnail, footer, author }
+  welcomeEmbed       Json    @default("{}")
+  mentionMember      Boolean @default(true)
+  showMemberCount    Boolean @default(true)
+
+  dmEnabled          Boolean @default(false)
+  dmMessage          String  @default("Welcome to {server}, {username}!")
+
+  goodbyeEnabled     Boolean @default(false)
+  goodbyeChannelId   String?
+  goodbyeMessage     String  @default("**{username}** has left the server. We now have {memberCount} members.")
+  goodbyeEmbed       Json    @default("{}")
+
+  /// Roles automatically granted on join (or after verification when verification is enabled)
+  autoroleIds        String[] @default([])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Users & moderation
+// ─────────────────────────────────────────────────────────────────────
+
+model User {
+  id          String   @id
+  username    String
+  globalName  String?
+  avatar      String?
+  bot         Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  warnings    Warning[]
+  cases       ModerationCase[] @relation("CaseTarget")
+  entries     GiveawayEntry[]
+  tickets     Ticket[]
+  verifications Verification[]
+}
+
+model ModerationCase {
+  id          String   @id @default(cuid())
+  guildId     String
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  caseNumber  Int
+
+  /// ban | unban | kick | timeout | untimeout | warn | clearwarnings | purge | slowmode | lock | unlock | lockdown | automod
+  type        String
+  targetId    String
+  target      User?    @relation("CaseTarget", fields: [targetId], references: [id], onDelete: SetNull)
+  targetTag   String?
+  moderatorId String
+  moderatorTag String?
+  reason      String?
+  durationSeconds Int?
+  expiresAt   DateTime?
+  active      Boolean  @default(true)
+  /// Extra structured data (message counts, channel ids, automod rule, etc.)
+  metadata    Json     @default("{}")
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([guildId, caseNumber])
+  @@index([guildId, createdAt])
+  @@index([guildId, targetId])
+  @@index([guildId, type])
+  @@index([expiresAt])
+}
+
+model Warning {
+  id          String   @id @default(cuid())
+  guildId     String
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  moderatorId String
+  moderatorTag String?
+  reason      String
+  caseId      String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  clearedAt   DateTime?
+  clearedBy   String?
+
+  @@index([guildId, userId, active])
+  @@index([guildId, createdAt])
+}
+
+/// Durable timers: timeouts, temporary bans and temporary roles that must
+/// survive bot restarts. The scheduler processes rows where expiresAt <= now.
+model TemporaryPunishment {
+  id        String   @id @default(cuid())
+  guildId   String
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  userId    String
+  /// timeout | ban | role
+  type      String
+  /// For type=role this is the role id
+  targetId  String?
+  caseId    String?
+  reason    String?
+  expiresAt DateTime
+  processed Boolean  @default(false)
+  processedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([processed, expiresAt])
+  @@index([guildId, userId])
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Roles
+// ─────────────────────────────────────────────────────────────────────
+
+/// One row = one self-assignable role menu (reaction, button or dropdown).
+model RoleConfiguration {
+  id        String   @id @default(cuid())
+  guildId   String
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  name      String
+  /// reaction | button | menu
+  type      String
+  channelId String?
+  messageId String?
+  /// [{ roleId, label, description, emoji }]
+  options   Json     @default("[]")
+  /// Role required to use the menu (null = everyone)
+  requiredRoleId String?
+  /// Maximum roles a member may hold from this menu (0 = unlimited)
+  maxRoles  Int      @default(0)
+  /// If set, roles granted through this menu expire after N seconds
+  temporarySeconds Int?
+  active    Boolean  @default(true)
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([guildId, active])
+  @@index([messageId])
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Giveaways
+// ─────────────────────────────────────────────────────────────────────
+
+model Giveaway {
+  id          String   @id @default(cuid())
+  guildId     String
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  channelId   String
+  messageId   String?
+  prize       String
+  description String?
+  winnerCount Int      @default(1)
+  requiredRoleIds String[] @default([])
+  excludedRoleIds String[] @default([])
+  /// Minimum account age in days required to enter (0 = none)
+  minAccountAgeDays Int @default(0)
+
+  hostedBy    String?
+  endsAt      DateTime
+  endedAt     DateTime?
+  /// active | ended | cancelled
+  status      String   @default("active")
+  winners     String[] @default([])
+  entryCount  Int      @default(0)
+  /// Message id of the giveaway announcement (for edits)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  entries     GiveawayEntry[]
+
+  @@index([guildId, status])
+  @@index([status, endsAt])
+}
+
+model GiveawayEntry {
+  id         String   @id @default(cuid())
+  giveawayId String
+  giveaway   Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  username   String?
+  createdAt  DateTime @default(now())
+
+  @@unique([giveawayId, userId])
+  @@index([giveawayId])
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Tickets
+// ─────────────────────────────────────────────────────────────────────
+
+model TicketConfiguration {
+  id        String   @id @default(cuid())
+  guildId   String   @unique
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  /// Default category for new tickets (fallback when a ticket category has none)
+  categoryId     String?
+  logChannelId   String?
+  staffRoleIds   String[] @default([])
+  panelChannelId String?
+  panelMessageId String?
+  panelTitle     String   @default("Support Tickets")
+  panelDescription String @default("Need help? Open a ticket below and our staff will assist you.")
+  /// [{ id, label, emoji, description, categoryId }]
+  categories     Json     @default("[]")
+  counter        Int      @default(0)
+  /// Template sent inside a new ticket channel
+  openMessage    String   @default("Hey {user}, thanks for opening a ticket. Please describe your issue and a staff member will be with you shortly.")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Ticket {
+  id          String   @id @default(cuid())
+  guildId     String
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  channelId   String   @unique
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  username    String?
+  ticketNumber Int
+  categoryKey String?
+  categoryLabel String?
+  subject     String?
+  /// open | claimed | closed
+  status      String   @default("open")
+  claimedBy   String?
+  closedBy    String?
+  closedAt    DateTime?
+  /// Full transcript text (markdown), generated on close or on demand
+  transcript  String?
+  transcriptAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([guildId, ticketNumber])
+  @@index([guildId, status])
+  @@index([guildId, userId])
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Verification, logs, dashboard
+// ─────────────────────────────────────────────────────────────────────
+
+model Verification {
+  id         String   @id @default(cuid())
+  guildId    String
+  guild      Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  method     String   @default("button")
+  verifiedBy String?
+  createdAt  DateTime @default(now())
+
+  @@unique([guildId, userId])
+  @@index([guildId, createdAt])
+}
+
+model LogEvent {
+  id        String   @id @default(cuid())
+  guildId   String
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  /// member_join | member_leave | message_edit | message_delete | ban | unban | kick | timeout |
+  /// role_change | channel_create | channel_delete | permission_change | giveaway | ticket |
+  /// verification | moderation | automod
+  type      String
+  actorId   String?
+  targetId  String?
+  channelId String?
+  messageId String?
+  summary   String?
+  data      Json     @default("{}")
+  createdAt DateTime @default(now())
+
+  @@index([guildId, createdAt])
+  @@index([guildId, type, createdAt])
+}
+
+model DashboardUser {
+  id             String   @id @default(cuid())
+  discordId      String   @unique
+  username       String
+  globalName     String?
+  avatar         String?
+  /// AES-256-GCM encrypted OAuth2 access token
+  accessTokenEnc String?
+  /// AES-256-GCM encrypted OAuth2 refresh token
+  refreshTokenEnc String?
+  tokenExpiresAt DateTime?
+  lastLoginAt    DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}

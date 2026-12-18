@@ -1,0 +1,12 @@
+node_modules
+dashboard/node_modules
+dashboard/dist
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+coverage
+data
+tests

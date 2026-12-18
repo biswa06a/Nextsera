@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.local
+dashboard/node_modules/
+dashboard/dist/
+data/
+*.log
+.DS_Store
+coverage/
